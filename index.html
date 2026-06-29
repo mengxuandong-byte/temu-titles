@@ -4,11 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>TEMU标题数据库管理工具（云端版）</title>
-    <!-- 引入 Firebase -->
     <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
     <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
     <style>
-        /* ====== 样式 ====== */
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f5f5; color: #333; padding: 20px; }
         .container { max-width: 1200px; margin: 0 auto; }
@@ -44,6 +42,10 @@
         .btn-danger:hover { background: #dc2626; }
         .btn-outline { background: transparent; border: 1px solid #ddd; color: #666; }
         .btn-outline:hover { border-color: #ff6b35; color: #ff6b35; }
+        .btn-backup { background: #8b5cf6; color: white; }
+        .btn-backup:hover { background: #7c3aed; }
+        .btn-restore { background: #f59e0b; color: white; }
+        .btn-restore:hover { background: #d97706; }
         .table-wrapper { background: white; border-radius: 16px; overflow: hidden; box-shadow: 0 2px 12px rgba(0,0,0,0.06); }
         table { width: 100%; border-collapse: collapse; }
         thead { background: #fafafa; }
@@ -95,6 +97,9 @@
         .loading { text-align: center; padding: 40px; color: #888; }
         .loading .spinner { display: inline-block; width: 40px; height: 40px; border: 4px solid #f0f0f0; border-top: 4px solid #ff6b35; border-radius: 50%; animation: spin 1s linear infinite; margin-bottom: 12px; }
         @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        .backup-list { max-height: 300px; overflow-y: auto; margin-top: 10px; }
+        .backup-item { padding: 8px 12px; border: 1px solid #eee; border-radius: 6px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
+        .backup-item:hover { background: #f9f9f9; }
     </style>
 </head>
 <body>
@@ -102,7 +107,7 @@
     <div class="container">
         <div class="header">
             <h1>🧢 TEMU标题数据库 <span class="connection-status" id="connectionStatus">连接中...</span></h1>
-            <p>Temu平台定制T恤 · 标题管理工具（云端实时共享版）</p>
+            <p>Temu平台定制T恤 · 标题管理工具（云端实时共享版 · 带自动备份）</p>
             <div class="stats">
                 <span>📦 总数：<strong id="totalCount">0</strong></span>
                 <span>🟢 待使用：<strong id="pendingCount">0</strong></span>
@@ -141,8 +146,10 @@
                 <option value="毕业">毕业</option>
             </select>
             <input type="text" id="searchInput" placeholder="🔍 搜索标题内容...">
-            <button class="btn btn-primary" onclick="openAddModal()">+ 新增标题</button>
-            <button class="btn btn-danger" onclick="clearAllData()">🗑️ 清空全部</button>
+            <button class="btn btn-primary" onclick="openAddModal()">+ 新增</button>
+            <button class="btn btn-backup" onclick="manualBackup()">💾 手动备份</button>
+            <button class="btn btn-restore" onclick="showRestoreModal()">📂 恢复备份</button>
+            <button class="btn btn-danger" onclick="clearAllData()">🗑️ 清空</button>
         </div>
 
         <div id="loadingState" class="loading" style="display:none;">
@@ -172,7 +179,7 @@
         </div>
     </div>
 
-    <!-- 弹窗 -->
+    <!-- 新增/编辑弹窗 -->
     <div class="modal-overlay" id="modalOverlay">
         <div class="modal">
             <h2 id="modalTitle">新增标题</h2>
@@ -217,17 +224,22 @@
         </div>
     </div>
 
+    <!-- 备份恢复弹窗 -->
+    <div class="modal-overlay" id="restoreModal">
+        <div class="modal">
+            <h2>📂 恢复备份</h2>
+            <p style="color:#888; margin-bottom:16px;">选择一个备份时间点恢复数据（当前数据将被替换）</p>
+            <div id="backupListContainer" class="backup-list">
+                <p style="color:#aaa; text-align:center;">加载中...</p>
+            </div>
+            <div class="btn-row">
+                <button class="btn btn-outline" onclick="closeRestoreModal()">取消</button>
+            </div>
+        </div>
+    </div>
+
     <script>
-        // ================================================================
-        // ===== 🔥 请将下方的 firebaseConfig 替换成您自己的配置 ==========
-        // ================================================================
-        // 如何获取：
-        // 1. 打开 https://console.firebase.google.com/
-        // 2. 进入您的项目 → 点击右上角齿轮图标 → 「项目设置」
-        // 3. 在「常规」标签页 → 「您的应用」→ 选择「Web」
-        // 4. 复制显示的配置代码，替换下方内容
-        // ================================================================
-        
+        // ===== 您的 Firebase 配置（已替换） =====
         const firebaseConfig = {
             apiKey: "AIzaSyCw-PN_4biEWVE3dZZRUKtbKbRW04rfBVE",
             authDomain: "temu-t-shirt.firebaseapp.com",
@@ -238,20 +250,19 @@
             appId: "1:986542692473:web:e66667332316d5620f1ca8",
             measurementId: "G-KDER1CH71J"
         };
-        
-        // ================================================================
-        // ===== 🔥 替换结束 =============================================
-        // ================================================================
 
         // ===== 初始化 Firebase =====
         firebase.initializeApp(firebaseConfig);
         const database = firebase.database();
         const titlesRef = database.ref('temu_titles');
+        const backupsRef = database.ref('temu_titles_backups');
 
         // ===== 全局变量 =====
         let titles = [];
         let nextIdNum = 1;
         let editingId = null;
+        let isFirstLoad = true;
+        let changeCount = 0;
 
         // ===== 工具函数 =====
         function calcBytes(str) {
@@ -308,7 +319,128 @@
             }
         }
 
-        // ===== Firebase 实时监听 =====
+        // ===== 自动备份（每5次修改自动备份一次） =====
+        function autoBackup() {
+            changeCount++;
+            if (changeCount % 5 !== 0) return; // 每5次修改备份一次
+            
+            const timestamp = new Date().toISOString();
+            const backupKey = 'backup_' + Date.now();
+            const backupData = {
+                timestamp: timestamp,
+                data: titles,
+                note: '自动备份'
+            };
+            backupsRef.child(backupKey).set(backupData);
+            
+            // 只保留最近30个备份
+            backupsRef.once('value', (snapshot) => {
+                const allBackups = snapshot.val();
+                if (allBackups) {
+                    const keys = Object.keys(allBackups).sort();
+                    if (keys.length > 30) {
+                        const keysToDelete = keys.slice(0, keys.length - 30);
+                        keysToDelete.forEach(key => {
+                            backupsRef.child(key).remove();
+                        });
+                    }
+                }
+            });
+        }
+
+        // ===== 手动备份 =====
+        function manualBackup() {
+            const timestamp = new Date().toISOString();
+            const backupKey = 'backup_' + Date.now();
+            const backupData = {
+                timestamp: timestamp,
+                data: titles,
+                note: '手动备份'
+            };
+            backupsRef.child(backupKey).set(backupData, (error) => {
+                if (error) {
+                    alert('❌ 备份失败：' + error);
+                } else {
+                    alert('✅ 手动备份成功！\n备份时间：' + new Date().toLocaleString());
+                }
+            });
+        }
+
+        // ===== 显示恢复弹窗 =====
+        function showRestoreModal() {
+            document.getElementById('restoreModal').classList.add('active');
+            document.getElementById('backupListContainer').innerHTML = '<p style="color:#aaa; text-align:center;">加载中...</p>';
+            
+            backupsRef.orderByChild('timestamp').limitToLast(20).once('value', (snapshot) => {
+                const backups = snapshot.val();
+                const container = document.getElementById('backupListContainer');
+                
+                if (!backups) {
+                    container.innerHTML = '<p style="color:#aaa; text-align:center;">暂无备份数据</p>';
+                    return;
+                }
+
+                const keys = Object.keys(backups).sort().reverse();
+                container.innerHTML = keys.map(key => {
+                    const b = backups[key];
+                    const time = new Date(b.timestamp).toLocaleString();
+                    const count = b.data ? b.data.length : 0;
+                    return `
+                        <div class="backup-item">
+                            <span>
+                                <strong>${time}</strong>
+                                <span style="color:#888; font-size:12px; margin-left:8px;">(${count}条 - ${b.note})</span>
+                            </span>
+                            <button class="btn btn-restore" style="padding:4px 12px; font-size:12px;" onclick="restoreBackup('${key}')">恢复</button>
+                        </div>
+                    `;
+                }).join('');
+            });
+        }
+
+        // ===== 恢复备份 =====
+        function restoreBackup(key) {
+            if (!confirm('⚠️ 确定要恢复这个备份吗？当前所有数据将被替换！')) return;
+            if (!confirm('再次确认：真的要恢复到该时间点吗？')) return;
+            
+            backupsRef.child(key).once('value', (snapshot) => {
+                const backup = snapshot.val();
+                if (backup && backup.data && Array.isArray(backup.data)) {
+                    titles = JSON.parse(JSON.stringify(backup.data));
+                    
+                    const nums = titles.map(t => parseInt(t.id.replace('T', ''))).filter(n => !isNaN(n));
+                    nextIdNum = nums.length > 0 ? Math.max(...nums) + 1 : 1;
+                    
+                    saveToFirebase(true);
+                    closeRestoreModal();
+                    alert('✅ 备份恢复成功！已恢复到 ' + new Date(backup.timestamp).toLocaleString());
+                } else {
+                    alert('❌ 备份数据损坏，无法恢复');
+                }
+            });
+        }
+
+        function closeRestoreModal() {
+            document.getElementById('restoreModal').classList.remove('active');
+        }
+
+        // ===== 保存到 Firebase（带保护机制） =====
+        function saveToFirebase(isRestore = false) {
+            const data = {};
+            titles.forEach((t, index) => {
+                data[index] = t;
+            });
+            
+            titlesRef.set(data, (error) => {
+                if (error) {
+                    alert('❌ 保存失败：' + error);
+                } else if (!isRestore) {
+                    autoBackup(); // 自动备份
+                }
+            });
+        }
+
+        // ===== Firebase 初始化（带保护机制，不会覆盖已有数据） =====
         function initFirebase() {
             updateConnectionStatus('connecting');
             document.getElementById('loadingState').style.display = 'block';
@@ -317,15 +449,26 @@
             titlesRef.on('value', (snapshot) => {
                 const data = snapshot.val();
                 
-                if (data) {
+                if (data && typeof data === 'object') {
+                    // 数据库有数据，保留现有数据
                     const dataArray = Object.keys(data).map(key => data[key]);
                     titles = dataArray;
                     const nums = titles.map(t => parseInt(t.id.replace('T', ''))).filter(n => !isNaN(n));
                     nextIdNum = nums.length > 0 ? Math.max(...nums) + 1 : 1;
-                } else {
+                    
+                    if (isFirstLoad) {
+                        isFirstLoad = false;
+                    }
+                } else if (isFirstLoad) {
+                    // 首次加载且数据库为空，写入初始数据
+                    isFirstLoad = false;
                     titles = [];
                     nextIdNum = 1;
                     saveToFirebase();
+                } else {
+                    // 非首次加载但数据为空，保留空数据
+                    titles = [];
+                    nextIdNum = 1;
                 }
 
                 document.getElementById('loadingState').style.display = 'none';
@@ -337,17 +480,8 @@
                 updateConnectionStatus('disconnected');
                 document.getElementById('loadingState').style.display = 'none';
                 document.getElementById('tableWrapper').style.display = 'block';
-                alert('无法连接数据库，请检查网络或Firebase配置');
+                alert('❌ 无法连接数据库，请检查网络或Firebase配置');
             });
-        }
-
-        // ===== 保存到 Firebase =====
-        function saveToFirebase() {
-            const data = {};
-            titles.forEach((t, index) => {
-                data[index] = t;
-            });
-            titlesRef.set(data);
         }
 
         // ===== 渲染表格 =====
@@ -530,10 +664,12 @@
             saveToFirebase();
         }
 
-        // ===== 清空全部 =====
+        // ===== 清空全部（带双重确认保护） =====
         function clearAllData() {
             if (!confirm('⚠️ 确定要清空所有标题数据吗？此操作不可恢复！')) return;
-            if (!confirm('再次确认：真的要全部删除吗？')) return;
+            if (!confirm('⚠️ 再次确认：真的要全部删除吗？')) return;
+            if (!confirm('⚠️ 最后确认：删除后将无法恢复，确定继续？')) return;
+            
             titles = [];
             nextIdNum = 1;
             saveToFirebase();
@@ -547,6 +683,10 @@
 
         document.getElementById('modalOverlay').addEventListener('click', function(e) {
             if (e.target === this) closeModal();
+        });
+
+        document.getElementById('restoreModal').addEventListener('click', function(e) {
+            if (e.target === this) closeRestoreModal();
         });
 
         // ===== 启动 =====
